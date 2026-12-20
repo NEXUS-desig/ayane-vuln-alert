@@ -1,0 +1,74 @@
+[
+  {
+    "ghsa_id": "GHSA-aaaa-bbbb-cccc",
+    "cve_id": "CVE-2024-1234",
+    "html_url": "https://github.com/advisories/GHSA-aaaa-bbbb-cccc",
+    "summary": "Moderate issue in ExamplePackage",
+    "description": "An issue in ExamplePackage allows crafted input.",
+    "severity": "moderate",
+    "identifiers": [
+      {"type": "GHSA", "value": "GHSA-aaaa-bbbb-cccc"},
+      {"type": "CVE", "value": "CVE-2024-1234"}
+    ],
+    "references": [
+      {"url": "https://example.test/advisory/1234", "type": "WEB"},
+      "https://example.test/bug/1234"
+    ],
+    "published_at": "2024-03-01T10:00:00Z",
+    "updated_at": "2024-04-02T12:30:00Z",
+    "cvss_severities": {
+      "cvss_v3": {
+        "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:L/A:N",
+        "score": 5.4
+      },
+      "cvss_v4": {"vector_string": null, "score": 0.0}
+    },
+    "cvss": {
+      "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:L/A:N",
+      "score": 5.4
+    },
+    "cwes": [{"cwe_id": "CWE-79", "name": "Cross-site Scripting"}],
+    "vulnerabilities": [
+      {
+        "package": {"ecosystem": "pip", "name": "examplepkg"},
+        "vulnerable_version_range": "< 1.2.3",
+        "first_patched_version": "1.2.3",
+        "vulnerable_functions": []
+      },
+      {
+        "package": {"ecosystem": "npm", "name": "example-js"},
+        "vulnerable_version_range": ">= 2.0.0, < 2.0.5",
+        "first_patched_version": {"identifier": "2.0.5"},
+        "vulnerable_functions": []
+      }
+    ]
+  },
+  {
+    "ghsa_id": "GHSA-dddd-eeee-ffff",
+    "cve_id": null,
+    "html_url": "https://github.com/advisories/GHSA-dddd-eeee-ffff",
+    "summary": "High issue in OtherPackage",
+    "description": "Another issue.",
+    "severity": "high",
+    "identifiers": [{"type": "GHSA", "value": "GHSA-dddd-eeee-ffff"}],
+    "references": [],
+    "published_at": "2024-05-01T00:00:00Z",
+    "updated_at": "2024-05-03T08:00:00Z",
+    "cvss": {
+      "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+      "score": 7.5
+    },
+    "cwes": [],
+    "vulnerabilities": [
+      {
+        "package": {"ecosystem": "rubygems", "name": "other-gem"},
+        "vulnerable_version_range": "< 0.9",
+        "first_patched_version": null,
+        "vulnerable_functions": []
+      }
+    ]
+  },
+  {
+    "summary": "Broken advisory with no identifiers"
+  }
+]

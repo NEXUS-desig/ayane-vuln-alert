@@ -1,0 +1,39 @@
+{
+  "schema_version": "1.6.0",
+  "id": "GHSA-1111-2222-3333",
+  "modified": "2024-02-16T08:16:32.843034Z",
+  "published": "2024-01-15T10:00:00Z",
+  "aliases": ["CVE-2024-5678", "PYSEC-2024-1"],
+  "summary": "Test OSV vulnerability",
+  "details": "A detailed description of the vulnerability.",
+  "severity": [
+    {
+      "type": "CVSS_V3",
+      "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+    }
+  ],
+  "affected": [
+    {
+      "package": {
+        "ecosystem": "PyPI",
+        "name": "demo-pkg",
+        "purl": "pkg:pypi/demo-pkg"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [{"introduced": "0"}, {"fixed": "1.4.2"}]
+        }
+      ],
+      "versions": ["1.0.0", "1.4.1"]
+    }
+  ],
+  "references": [
+    {"type": "ADVISORY", "url": "https://example.test/osv/GHSA-1111-2222-3333"},
+    {"type": "WEB", "url": "https://example.test/advisory"}
+  ],
+  "database_specific": {
+    "cwe_ids": ["CWE-79", "CWE-89"],
+    "severity": "MODERATE"
+  }
+}

@@ -1,0 +1,7 @@
+data/
+__pycache__/
+*.pyc
+tests/tmp/
+*.log
+.pytest_cache/
+.superpowers/

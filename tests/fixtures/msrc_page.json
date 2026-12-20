@@ -1,0 +1,35 @@
+{
+  "@odata.count": 4,
+  "value": [
+    {
+      "id": "00000000-0000-0000-0000-000000000001",
+      "releaseDate": "2024-02-13T00:00:00-08:00",
+      "cveNumber": "CVE-2024-21412",
+      "cveTitle": "Internet Shortcut Files Security Feature Bypass Vulnerability",
+      "releaseNumber": "2024-Feb",
+      "latestRevisionDate": "2024-02-15T00:00:00-08:00",
+      "cweList": ["CWE-693: Protection Mechanism Failure"],
+      "severity": "Important",
+      "baseScore": "8.1",
+      "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:N",
+      "mitreUrl": "https://www.cve.org/CVERecord?id=CVE-2024-21412",
+      "tag": "Internet Shortcut Files"
+    },
+    {
+      "releaseDate": "2024-03-12T00:00:00-07:00",
+      "cveNumber": "CVE-2024-99999",
+      "cveTitle": "Moderate issue",
+      "latestRevisionDate": "2024-03-13T00:00:00-07:00",
+      "severity": "Moderate",
+      "cweList": [],
+      "baseScore": "5.5",
+      "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N"
+    },
+    {
+      "cveNumber": "CVE-2024-0007"
+    },
+    {
+      "cveTitle": "missing cveNumber should be skipped"
+    }
+  ]
+}

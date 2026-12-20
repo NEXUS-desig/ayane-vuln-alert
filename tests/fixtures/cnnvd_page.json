@@ -1,0 +1,32 @@
+{
+  "code": 200,
+  "success": true,
+  "data": {
+    "total": 2,
+    "records": [
+      {
+        "id": "c1",
+        "cnnvdId": "CNNVD-202403-1234",
+        "cveId": "CVE-2024-1234",
+        "vulName": "Apache Example 远程代码执行漏洞",
+        "vulDesc": "<p>Apache Example 存在远程代码执行漏洞，攻击者可利用该漏洞执行任意代码。</p>",
+        "vulLevel": "超危",
+        "vulTypeName": "代码执行",
+        "publishTime": "2024-03-29 15:00:00",
+        "updateTime": "2024-04-12 10:20:30",
+        "vendorName": "Apache",
+        "productName": "Example"
+      },
+      {
+        "id": "c2",
+        "cnnvdId": "CNNVD-202403-5678",
+        "cveId": "",
+        "vulName": "某产品信息泄露漏洞",
+        "vulDesc": "某产品存在信息泄露漏洞，可能导致敏感信息泄露。",
+        "vulLevel": "中危",
+        "publishTime": "2024-03-30",
+        "updateTime": "2024-04-01"
+      }
+    ]
+  }
+}

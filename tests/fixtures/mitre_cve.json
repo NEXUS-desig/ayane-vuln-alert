@@ -1,0 +1,81 @@
+{
+  "dataType": "CVE_RECORD",
+  "dataVersion": "5.1",
+  "cveMetadata": {
+    "cveId": "CVE-2024-3094",
+    "assignerOrgId": "redhat",
+    "state": "PUBLISHED",
+    "dateReserved": "2024-03-29T14:00:00Z",
+    "datePublished": "2024-03-29T15:00:00Z",
+    "dateUpdated": "2024-04-12T10:20:30.500Z"
+  },
+  "containers": {
+    "cna": {
+      "providerMetadata": {
+        "orgId": "redhat",
+        "shortName": "redhat"
+      },
+      "descriptions": [
+        {
+          "lang": "es",
+          "value": "Puerta trasera en xz."
+        },
+        {
+          "lang": "en",
+          "value": "A backdoor was introduced in the \"xz\" &amp; liblzma packages."
+        }
+      ],
+      "references": [
+        {
+          "url": "https://www.openwall.com/lists/oss-security/2024/03/29/4",
+          "name": "oss-security"
+        },
+        {
+          "url": "https://tukaani.org/xz-backdoor/",
+          "name": "XZ Utils backdoor announcement"
+        }
+      ],
+      "metrics": [
+        {
+          "cvssV3_1": {
+            "version": "3.1",
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H",
+            "baseScore": 10.0,
+            "baseSeverity": "CRITICAL"
+          }
+        }
+      ],
+      "problemTypes": [
+        {
+          "descriptions": [
+            {
+              "lang": "en",
+              "description": "CWE-506"
+            }
+          ]
+        },
+        {
+          "descriptions": [
+            {
+              "lang": "en",
+              "description": "CWE-506"
+            }
+          ]
+        }
+      ],
+      "affected": [
+        {
+          "vendor": "Tukaani",
+          "product": "xz",
+          "versions": [
+            {
+              "version": "5.6.0",
+              "status": "affected"
+            }
+          ]
+        }
+      ]
+    },
+    "adp": []
+  }
+}

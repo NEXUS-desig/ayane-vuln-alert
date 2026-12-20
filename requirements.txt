@@ -1,0 +1,2 @@
+# 本项目仅使用 Python 标准库（http.server、sqlite3、urllib、json 等），无第三方依赖。
+# SQLite 需支持 FTS5；官方 Python 发行版内置的 sqlite3 默认已启用。
