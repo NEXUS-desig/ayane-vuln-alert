@@ -508,6 +508,23 @@ class GithubSyncTest(unittest.TestCase):
             with self.assertRaises(SourceUnavailable):
                 _request_json(HttpClient(Config()), "https://api.github.com/advisories")
 
+    def test_network_error_retry_does_not_typeerror(self):
+        # 回归：网络异常重试路径曾调用 _sleep_for(client, attempt) 少传 retry_after，
+        # 导致 GitHub 同步每次网络抖动都 TypeError 失败。
+        from vulnalert.sources.github import _request_json
+
+        payload = b'[{"ghsa_id": "GHSA-1"}]'
+        response = _FakeUrlResponse(payload)
+        with patch(
+            "vulnalert.sources.github.urllib.request.urlopen",
+            side_effect=[urllib.error.URLError("boom"), response],
+        ), patch("vulnalert.sources.github.time.sleep"):
+            data, headers = _request_json(
+                HttpClient(Config()), "https://api.github.com/advisories"
+            )
+        self.assertEqual(data, [{"ghsa_id": "GHSA-1"}])
+        self.assertEqual(headers, {})
+
 
 class MsrcParseTest(unittest.TestCase):
     def setUp(self):

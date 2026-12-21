@@ -281,7 +281,7 @@ def _close_quietly(exc: BaseException) -> None:
             pass
 
 
-def _sleep_for(client: HttpClient, attempt: int, retry_after: float | None) -> None:
+def _sleep_for(client: HttpClient, attempt: int, retry_after: float | None = None) -> None:
     delay = float(getattr(client, "BACKOFF_BASE", 1.0)) * (2 ** attempt)
     if retry_after is not None:
         cap = float(getattr(client, "RETRY_AFTER_CAP", 60.0))
