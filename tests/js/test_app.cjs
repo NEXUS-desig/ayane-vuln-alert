@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 
 const app = require(path.join(__dirname, "..", "..", "web", "app.js"));
-const { buildListQuery, severityClass, formatTs, buildSourceOptions, autoRefreshStored } = app;
+const { buildListQuery, severityClass, formatTs, buildSourceOptions, autoRefreshStored, cleanDisplayText } = app;
 
 test("exports the pure helpers", () => {
   assert.equal(typeof buildListQuery, "function");
@@ -13,6 +13,16 @@ test("exports the pure helpers", () => {
   assert.equal(typeof formatTs, "function");
   assert.equal(typeof buildSourceOptions, "function");
   assert.equal(typeof autoRefreshStored, "function");
+});
+
+test("cleanDisplayText strips markdown links and emphasis", () => {
+  assert.equal(
+    cleanDisplayText("[DDS2IceoryxGateway::forward()](https://github.com/eclipse-iceoryx/iceoryx) RCE"),
+    "DDS2IceoryxGateway::forward() RCE"
+  );
+  assert.equal(cleanDisplayText("**严重** `code` ~~x~~"), "严重 code x");
+  assert.equal(cleanDisplayText(null), "");
+  assert.equal(cleanDisplayText("  a\n b  "), "a b");
 });
 
 test("autoRefreshStored defaults to on unless explicitly off", () => {

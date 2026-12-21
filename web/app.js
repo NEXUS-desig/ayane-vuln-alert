@@ -192,12 +192,22 @@
     return text;
   }
 
+  // 清洗展示文本：数据源标题/描述里常带 Markdown 链接与强调标记，直接展示会变成噪声。
+  function cleanDisplayText(value) {
+    if (value === null || value === undefined) return "";
+    let s = String(value);
+    s = s.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1"); // [文本](链接) / ![alt](链接) → 文本
+    s = s.replace(/[`*_~]+/g, ""); // 行内代码/粗斜体/删除线标记
+    s = s.replace(/\s+/g, " ").trim();
+    return s;
+  }
+
   function autoRefreshStored(raw) {
     return raw !== "off";
   }
 
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { buildListQuery, severityClass, formatTs, buildSourceOptions, autoRefreshStored };
+    module.exports = { buildListQuery, severityClass, formatTs, buildSourceOptions, autoRefreshStored, cleanDisplayText };
   }
 
   if (typeof document === "undefined") return;
@@ -573,6 +583,8 @@
       uid = uid.trim();
       if (uid) return { name: "detail", uid: uid };
     }
+    const clean = raw.trim();
+    if (clean && clean !== "/" && clean !== "") return { name: "notfound" };
     return { name: "list" };
   }
 
@@ -608,6 +620,9 @@
     if (route.name === "detail") {
       if (changed) window.scrollTo(0, 0);
       renderDetail(route.uid, token);
+    } else if (route.name === "notfound") {
+      if (changed) window.scrollTo(0, 0);
+      renderNotFound();
     } else {
       document.title = "漏洞预警";
       renderList(token);
@@ -695,7 +710,7 @@
     const rec = item && typeof item === "object" ? item : {};
     const uid = typeof rec.uid === "string" ? rec.uid.trim() : "";
     const idText = rec.cve_id || uid || "—";
-    const title = rec.title_zh || rec.title || uid || "（无标题）";
+    const title = cleanDisplayText(rec.title_zh || rec.title || uid || "（无标题）");
     const sev = normalizeSeverity(rec.severity);
     const sources = sourceNamesOf(rec).map(sourceLabel);
     const metaChildren = [];
@@ -1324,8 +1339,8 @@
   }
 
   function buildDescriptionBlock(vuln) {
-    const zh = typeof vuln.description_zh === "string" ? vuln.description_zh.trim() : "";
-    const en = typeof vuln.description === "string" ? vuln.description.trim() : "";
+    const zh = typeof vuln.description_zh === "string" ? cleanDisplayText(vuln.description_zh) : "";
+    const en = typeof vuln.description === "string" ? cleanDisplayText(vuln.description) : "";
     if (!zh && !en) return h("p", { class: "empty-text", text: "暂无描述。" });
     if (zh && en && en !== zh) {
       return h("div", {}, [
@@ -1450,7 +1465,7 @@
           );
         }
         if (sync.item_count !== null && sync.item_count !== undefined && sync.item_count !== "") {
-          syncParts.push(h("span", { text: "条目 " + formatCount(sync.item_count) }));
+          syncParts.push(h("span", { text: "上次同步 " + formatCount(sync.item_count) + " 条" }));
         }
         if (typeof sync.last_error === "string" && sync.last_error.trim()) {
           syncParts.push(h("span", { class: "sync-error", text: "最近错误：" + sync.last_error.trim() }));
@@ -1476,7 +1491,30 @@
     if (status !== 404 && status !== 400) {
       actions.unshift(h("button", { class: "btn-ghost", type: "button", text: "重试", onclick: renderRoute }));
     }
-    showState(container, title, desc, actions);
+    clear(container);
+    container.appendChild(
+      h("div", { class: "state-block" }, [
+        h("h1", { class: "state-title", text: title }),
+        desc ? h("p", { class: "state-desc", text: desc }) : null,
+        actions.length ? h("div", { class: "state-actions" }, actions) : null,
+      ])
+    );
+  }
+
+  function renderNotFound() {
+    const app = document.getElementById("app");
+    if (!app) return;
+    clear(app);
+    document.title = "页面不存在 · 漏洞预警";
+    app.appendChild(
+      h("div", { class: "state-block" }, [
+        h("h1", { class: "state-title", text: "页面不存在" }),
+        h("p", { class: "state-desc", text: "这个地址没有对应的页面，可能是链接过期或输入有误。" }),
+        h("div", { class: "state-actions" }, [
+          h("a", { class: "btn-ghost", href: "#/", text: "返回漏洞库" }),
+        ]),
+      ])
+    );
   }
 
   function renderDetailData(container, data, requestedUid, syncList) {
