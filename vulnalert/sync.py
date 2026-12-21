@@ -21,7 +21,7 @@ from typing import Any
 
 from . import db
 from .config import Config
-from .merge import store_records
+from .merge import WRITE_LOCK as _WRITE_LOCK, store_records
 from .sources import get_source_class
 from .timeutil import now_utc_iso
 
@@ -39,9 +39,9 @@ SCHEDULE: dict[str, int] = {
 
 DEFAULT_SCHEDULER_INTERVAL = 30.0
 
-# 单写者锁：串行化本进程内所有 emit->store_record 落库与 sync_state 更新，
+# 单写者锁：与 merge.store_record/store_records 共用同一把可重入锁，
+# 串行化本进程内所有落库（含 API 懒加载）与 sync_state 更新，
 # 配合每线程独立连接 + WAL + busy_timeout 避免 "database is locked"。
-_WRITE_LOCK = threading.Lock()
 
 _STATE_COLUMNS = (
     "source",
@@ -167,7 +167,6 @@ def sync_source(
         "error": None,
         "cursor": None,
     }
-    attempted_at = now_utc_iso()
 
     try:
         prior = _load_state(conn, source_name)
@@ -217,6 +216,8 @@ def sync_source(
         result["emitted"] = emitted
         result["inserted"] = len(stored_uids)
 
+    # 以同步完成时刻作为 last_attempt_at，避免长耗时同步失败后立刻被再次调度。
+    attempted_at = now_utc_iso()
     if error_text is None:
         try:
             _record_success(conn, source_name, new_cursor, emitted, attempted_at)

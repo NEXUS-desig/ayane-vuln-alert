@@ -347,11 +347,17 @@ class NvdSource(BaseSource):
 
         base_params: dict[str, Any] = {"resultsPerPage": PAGE_SIZE}
         incremental = False
+        effective_cursor = cursor
         if not full and cursor:
             cursor_dt = _parse_utc(cursor)
             if cursor_dt is not None:
                 incremental = True
                 end_dt = datetime.now(timezone.utc)
+                if cursor_dt > end_dt:
+                    # 游标来自未来（时钟回拨/手工写入）：夹到当前时刻，避免
+                    # 查询未来时间窗被 NVD 拒绝后游标永久卡死。
+                    cursor_dt = end_dt
+                    effective_cursor = end_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
                 start_dt = cursor_dt - timedelta(seconds=OVERLAP_SECONDS)
                 if start_dt > end_dt:
                     end_dt = start_dt + timedelta(seconds=1)
@@ -421,6 +427,14 @@ class NvdSource(BaseSource):
             if limit is not None and pages >= limit:
                 break
 
-        if max_modified and (not cursor or max_modified > cursor):
-            return max_modified
-        return cursor
+        if max_modified:
+            if not effective_cursor:
+                return max_modified
+            cursor_dt = _parse_utc(effective_cursor)
+            max_dt = _parse_utc(max_modified)
+            if cursor_dt is None:
+                # 旧游标不可解析：以本次抓到的最大 modified 替换。
+                return max_modified
+            if max_dt is not None and max_dt > cursor_dt:
+                return max_modified
+        return effective_cursor

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import threading
+import time
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -24,14 +26,13 @@ MAX_PAGE_SIZE = 100
 MAX_Q_LEN = 200
 
 # 白名单排序映射；所有排序都以 uid 作为稳定次序打破平局。
+# SQLite 中 DESC 默认把 NULL 排在最后，因此可命中复合索引
+# （idx_vulns_pub_uid / idx_vulns_updated_uid / idx_vulns_score_pub_uid）。
 SORT_SQL = {
-    "published_desc": "(v.published_at IS NULL) ASC, v.published_at DESC, v.uid ASC",
+    "published_desc": "v.published_at DESC, v.uid ASC",
     "published_asc": "(v.published_at IS NULL) ASC, v.published_at ASC, v.uid ASC",
-    "score_desc": (
-        "(v.cvss_score IS NULL) ASC, v.cvss_score DESC, "
-        "(v.published_at IS NULL) ASC, v.published_at DESC, v.uid ASC"
-    ),
-    "updated_desc": "(v.updated_at IS NULL) ASC, v.updated_at DESC, v.uid ASC",
+    "score_desc": "v.cvss_score DESC, v.published_at DESC, v.uid ASC",
+    "updated_desc": "v.updated_at DESC, v.uid ASC",
 }
 
 # (ISO 字段, 北京时间文本字段)
@@ -113,6 +114,8 @@ def _parse_list_params(params: dict[str, Any] | None) -> dict[str, Any]:
     if q_raw is not None:
         if len(q_raw) > MAX_Q_LEN:
             raise ValueError("invalid q")
+        if any(ord(ch) < 0x20 and ch not in "\t\n\r" for ch in q_raw):
+            raise ValueError("invalid q")
         q = q_raw.strip()
 
     severities: list[str] = []
@@ -159,7 +162,7 @@ def _parse_list_params(params: dict[str, Any] | None) -> dict[str, Any]:
         page = 1
     else:
         text = page_raw.strip()
-        if not _INT_RE.match(text):
+        if len(text) > 18 or not _INT_RE.match(text):
             raise ValueError("invalid page")
         page = int(text)
         if page < 1 or page > 1_000_000_000:
@@ -170,7 +173,7 @@ def _parse_list_params(params: dict[str, Any] | None) -> dict[str, Any]:
         page_size = DEFAULT_PAGE_SIZE
     else:
         text = size_raw.strip()
-        if not _INT_RE.match(text):
+        if len(text) > 18 or not _INT_RE.match(text):
             raise ValueError("invalid page_size")
         page_size = max(1, min(MAX_PAGE_SIZE, int(text)))
 
@@ -242,8 +245,9 @@ def list_vulns(conn: sqlite3.Connection, params: dict[str, list[str]]) -> dict:
         )
         where_params.append(opts["source"])
     if opts["year"]:
-        clauses.append("v.published_at LIKE ?")
-        where_params.append(opts["year"] + "-%")
+        year = int(opts["year"])
+        clauses.append("v.published_at >= ? AND v.published_at < ?")
+        where_params.extend([f"{year:04d}-", f"{year + 1:04d}-"])
     if opts["kev"]:
         clauses.append("v.in_kev = 1")
 
@@ -263,6 +267,9 @@ def list_vulns(conn: sqlite3.Connection, params: dict[str, list[str]]) -> dict:
                 "SELECT COUNT(*) FROM vulnerabilities v" + where_sql, sql_params
             ).fetchone()[0]
         )
+        if offset >= total:
+            # 超大页码无需让 SQLite 扫描整个排序索引。
+            return total, []
         rows = conn.execute(
             "SELECT v.* FROM vulnerabilities v"
             + where_sql
@@ -282,7 +289,7 @@ def list_vulns(conn: sqlite3.Connection, params: dict[str, list[str]]) -> dict:
             if not fts_query:
                 raise sqlite3.OperationalError("empty FTS query")
             total, rows = run(fts_clause, (fts_query,))
-        except sqlite3.OperationalError:
+        except sqlite3.DatabaseError:
             # FTS5 不可用或查询语法异常时回退 LIKE，保证畸形关键词不会 500。
             pattern = "%" + _passes_like_escape(opts["q"]) + "%"
             like_clause = (
@@ -305,7 +312,55 @@ def list_vulns(conn: sqlite3.Connection, params: dict[str, list[str]]) -> dict:
     }
 
 
-def get_detail(conn: sqlite3.Connection, config: Any, uid: str) -> dict | None:
+class NegativeCache:
+    """有界、带过期时间的负缓存（用于避免对不存在的 CVE 反复请求 MITRE）。"""
+
+    def __init__(self, max_entries: int = 4096):
+        self._max_entries = max(1, int(max_entries))
+        self._entries: dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def is_cached(self, key: str) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            expires = self._entries.get(key)
+            if expires is None:
+                return False
+            if now >= expires:
+                self._entries.pop(key, None)
+                return False
+            return True
+
+    def add(self, key: str, ttl: float) -> None:
+        if ttl <= 0:
+            return
+        now = time.monotonic()
+        with self._lock:
+            if key not in self._entries and len(self._entries) >= self._max_entries:
+                # 淘汰最早写入的条目（dict 保序）。
+                self._entries.pop(next(iter(self._entries)), None)
+            self._entries[key] = now + float(ttl)
+
+    def discard(self, key: str) -> None:
+        with self._lock:
+            self._entries.pop(key, None)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+
+_MITRE_MISS_TTL = 600.0
+_MITRE_ERROR_TTL = 60.0
+
+
+def get_detail(
+    conn: sqlite3.Connection,
+    config: Any,
+    uid: str,
+    *,
+    negative_cache: NegativeCache | None = None,
+) -> dict | None:
     """返回完整详情；未知 CVE 编号尝试从 MITRE 懒加载并入库。"""
     if not isinstance(uid, str):
         return None
@@ -318,10 +373,14 @@ def get_detail(conn: sqlite3.Connection, config: Any, uid: str) -> dict | None:
 
     canonical = db.resolve_uid(conn, ident)
     if not canonical and _CVE_RE.match(ident):
+        if negative_cache is not None and negative_cache.is_cached(ident):
+            return None
         try:
             incoming = fetch_mitre_record(config, ident)
         except Exception:
             incoming = None
+            if negative_cache is not None:
+                negative_cache.add(ident, _MITRE_ERROR_TTL)
         if incoming:
             try:
                 store_record(conn, incoming)
@@ -331,7 +390,11 @@ def get_detail(conn: sqlite3.Connection, config: Any, uid: str) -> dict | None:
                 except Exception:
                     pass
                 return None
+        elif negative_cache is not None:
+            negative_cache.add(ident, _MITRE_MISS_TTL)
         canonical = db.resolve_uid(conn, ident)
+        if canonical and negative_cache is not None:
+            negative_cache.discard(ident)
 
     if not canonical:
         return None

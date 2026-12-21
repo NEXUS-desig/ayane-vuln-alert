@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import gzip
+import http
+import ipaddress
 import json
 import logging
 import os
@@ -120,6 +123,21 @@ class RateLimiter:
             return True
 
 
+def _normalize_ip(value: str) -> str | None:
+    """校验并规范化 IP 文本；非法或过长（防止恶意键撑爆限流表）返回 ``None``。"""
+    text = value.strip()
+    if len(text) > 64:
+        return None
+    if text.startswith("[") and text.endswith("]"):
+        text = text[1:-1].strip()
+    if not text:
+        return None
+    try:
+        return str(ipaddress.ip_address(text))
+    except ValueError:
+        return None
+
+
 def client_ip(client_address: Any, headers: Any) -> str:
     """解析客户端 IP：仅本机回环连接才信任 ``X-Forwarded-For`` 首个值。"""
     direct = str(client_address[0]) if client_address else ""
@@ -136,8 +154,9 @@ def client_ip(client_address: Any, headers: Any) -> str:
                     break
         if forwarded:
             first = str(forwarded).split(",")[0].strip()
-            if first:
-                return first
+            normalized = _normalize_ip(first)
+            if normalized:
+                return normalized
     return direct
 
 
@@ -161,17 +180,47 @@ def make_handler(config: Any, db_path: str, web_dir: str | None = None):
     if web_dir is None:
         web_dir = os.path.join(project_root(), "web")
     web_root = os.path.realpath(web_dir)
+    # 静态资源按 (mtime_ns, size) 缓存在内存中；文件变更时自动失效。
+    static_cache: dict[str, list[Any]] = {}
+    static_cache_lock = threading.Lock()
+    mitre_negative = api.NegativeCache()
 
     class VulnAlertHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "VulnAlert/1.0"
         sys_version = ""
+        # 防止慢连接/慢请求头长期占用线程（Slowloris）。
+        timeout = 30
         limiter = RateLimiter()
 
         # ---- 基础响应 ----
 
         def log_message(self, fmt, *args):  # noqa: A003 - 标准库签名
             logger.debug("%s - %s", self.address_string(), fmt % args)
+
+        def send_error(self, code, message=None, explain=None):  # noqa: N802
+            """标准库层的错误（414/501/400 等）也统一为带安全头的 JSON。"""
+            self.close_connection = True
+            try:
+                status = int(code)
+            except (TypeError, ValueError):
+                status = 500
+            if not message:
+                try:
+                    message = http.HTTPStatus(status).phrase
+                except ValueError:
+                    message = "error"
+            text = "".join(
+                ch for ch in str(message) if ch >= " " or ch == "\t"
+            )[:200]
+            try:
+                self._send_json(
+                    status,
+                    {"error": text or "error"},
+                    extra_headers=[("Connection", "close")],
+                )
+            except Exception:  # pragma: no cover - 连接已断开时忽略
+                pass
 
         def _send_bytes(
             self,
@@ -193,8 +242,24 @@ def make_handler(config: Any, db_path: str, web_dir: str | None = None):
             if not head_only and body:
                 try:
                     self.wfile.write(body)
-                except (BrokenPipeError, ConnectionResetError):
+                except (BrokenPipeError, ConnectionResetError, TimeoutError):
                     pass
+
+        def _send_not_modified(
+            self,
+            etag: str,
+            cache_control: str,
+            *,
+            vary_encoding: bool = True,
+        ) -> None:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", cache_control)
+            if vary_encoding:
+                self.send_header("Vary", "Accept-Encoding")
+            for key, value in SECURITY_HEADERS:
+                self.send_header(key, value)
+            self.end_headers()
 
         def _send_json(
             self,
@@ -248,7 +313,38 @@ def make_handler(config: Any, db_path: str, web_dir: str | None = None):
         def do_OPTIONS(self):  # noqa: N802
             self._method_not_allowed()
 
+        def _reject_unexpected_body(self, *, head_only: bool = False) -> bool:
+            """GET/HEAD 不应携带请求体；拒绝可避免 keep-alive 请求走私/错位。"""
+            encodings = self.headers.get_all("Transfer-Encoding") or []
+            lengths = self.headers.get_all("Content-Length") or []
+            bad = False
+            if any(str(value).strip() for value in encodings):
+                bad = True
+            if lengths:
+                values = {str(value).strip() for value in lengths}
+                if len(values) != 1:
+                    bad = True
+                else:
+                    raw = next(iter(values))
+                    try:
+                        if int(raw) != 0 or raw.startswith(("+", "-")):
+                            bad = True
+                    except ValueError:
+                        bad = True
+            if not bad:
+                return False
+            self.close_connection = True
+            self._send_json(
+                400,
+                {"error": "invalid request body"},
+                head_only=head_only,
+                extra_headers=[("Connection", "close")],
+            )
+            return True
+
         def _handle_request(self, *, head_only: bool = False) -> None:
+            if self._reject_unexpected_body(head_only=head_only):
+                return
             raw_path = urlsplit(self.path).path or "/"
             decoded_path = unquote(raw_path)
             if _has_traversal(raw_path, decoded_path, unquote(decoded_path)):
@@ -328,7 +424,9 @@ def make_handler(config: Any, db_path: str, web_dir: str | None = None):
                     uid = path[len("/api/vulnerabilities/"):]
                     if not uid or "/" in uid or "\\" in uid or uid in (".", ".."):
                         raise ValueError("invalid uid")
-                    detail = api.get_detail(conn, config, uid)
+                    detail = api.get_detail(
+                        conn, config, uid, negative_cache=mitre_negative
+                    )
                     if detail is None:
                         self._send_json(
                             404, {"error": "not found"}, head_only=head_only
@@ -359,6 +457,60 @@ def make_handler(config: Any, db_path: str, web_dir: str | None = None):
 
         # ---- 静态文件 ----
 
+        def _accepts_gzip(self) -> bool:
+            header = self.headers.get("Accept-Encoding")
+            if not header:
+                return False
+            for part in str(header).split(","):
+                token, _, params = part.partition(";")
+                if token.strip().lower() != "gzip":
+                    continue
+                q = params.strip().lower()
+                if q.startswith("q="):
+                    try:
+                        if float(q[2:]) <= 0.0:
+                            return False
+                    except ValueError:
+                        pass
+                return True
+            return False
+
+        @staticmethod
+        def _etag_matches(header: str | None, etag: str) -> bool:
+            if not header:
+                return False
+            for candidate in str(header).split(","):
+                value = candidate.strip()
+                if value == "*":
+                    return True
+                if value.startswith(("W/", "w/")):
+                    value = value[2:].strip()
+                if value == etag:
+                    return True
+            return False
+
+        def _load_static(self, target: str) -> tuple[bytes, str] | None:
+            try:
+                st = os.stat(target)
+            except OSError:
+                return None
+            key = (st.st_mtime_ns, st.st_size)
+            with static_cache_lock:
+                cached = static_cache.get(target)
+                if cached is not None and cached[0] == key:
+                    return cached[1], cached[2]
+            try:
+                with open(target, "rb") as fh:
+                    body = fh.read()
+            except OSError:
+                return None
+            etag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+            with static_cache_lock:
+                if len(static_cache) >= 64:
+                    static_cache.clear()
+                static_cache[target] = [key, body, etag, None]
+            return body, etag
+
         def _handle_static(self, path: str, *, head_only: bool = False) -> None:
             route = STATIC_ROUTES.get(path)
             if route is None:
@@ -369,12 +521,47 @@ def make_handler(config: Any, db_path: str, web_dir: str | None = None):
             if not (target == web_root or target.startswith(web_root + os.sep)):
                 self._send_json(404, {"error": "not found"}, head_only=head_only)
                 return
-            try:
-                with open(target, "rb") as fh:
-                    body = fh.read()
-            except OSError:
+            loaded = self._load_static(target)
+            if loaded is None:
                 self._send_json(404, {"error": "not found"}, head_only=head_only)
                 return
-            self._send_bytes(200, body, content_type, head_only=head_only)
+            body, base_etag = loaded
+            compressible = content_type.startswith(
+                ("text/", "application/javascript", "application/json", "image/svg")
+            )
+            use_gzip = compressible and self._accepts_gzip()
+            etag = base_etag
+            headers: list[tuple[str, str]] = []
+            if use_gzip:
+                with static_cache_lock:
+                    cached = static_cache.get(target)
+                    gz_body = cached[3] if cached is not None else None
+                if gz_body is None:
+                    gz_body = gzip.compress(body, compresslevel=6)
+                    with static_cache_lock:
+                        cached = static_cache.get(target)
+                        if cached is not None and cached[2] == base_etag:
+                            cached[3] = gz_body
+                body = gz_body
+                etag = base_etag[:-1] + '-gz"'
+                headers.append(("Content-Encoding", "gzip"))
+            headers.append(("Vary", "Accept-Encoding"))
+            cache_control = (
+                "public, max-age=300"
+                if content_type.startswith("text/html")
+                else "public, max-age=3600"
+            )
+            headers.append(("Cache-Control", cache_control))
+            headers.append(("ETag", etag))
+            if self._etag_matches(self.headers.get("If-None-Match"), etag):
+                self._send_not_modified(etag, cache_control)
+                return
+            self._send_bytes(
+                200,
+                body,
+                content_type,
+                head_only=head_only,
+                extra_headers=headers,
+            )
 
     return VulnAlertHandler

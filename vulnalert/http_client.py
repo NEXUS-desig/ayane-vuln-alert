@@ -49,6 +49,8 @@ class HttpClient:
     BACKOFF_BASE = 1.0
     RETRY_AFTER_CAP = 60.0
     CHUNK_SIZE = 64 * 1024
+    # 单次 JSON/文本响应上限，防止异常或恶意上游把进程内存打爆。
+    MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 
     def __init__(self, config: Any) -> None:
         self.config = config
@@ -167,7 +169,7 @@ class HttpClient:
             try:
                 req = self._build_request(url, headers)
                 with urllib.request.urlopen(req, timeout=timeout_val) as resp:
-                    return resp.read()
+                    return self._read_limited(resp, self.MAX_RESPONSE_BYTES, url)
             except urllib.error.HTTPError as exc:
                 status = exc.code
                 retry_after = self._retry_after(exc)
@@ -196,6 +198,22 @@ class HttpClient:
                 self._sleep_for(attempt)
 
         raise last_error or HttpError(f"request failed for {url}", url=url)
+
+    @staticmethod
+    def _read_limited(resp: Any, limit: int, url: str) -> bytes:
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = resp.read(HttpClient.CHUNK_SIZE)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit:
+                raise HttpError(
+                    f"response from {url} exceeds {limit} bytes", url=url
+                )
+            chunks.append(chunk)
+        return b"".join(chunks)
 
     @staticmethod
     def _decode(raw: bytes) -> str:

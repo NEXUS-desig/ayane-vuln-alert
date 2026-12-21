@@ -215,8 +215,8 @@
     ["HIGH", "高危"],
     ["MEDIUM", "中危"],
     ["LOW", "低危"],
-    ["UNKNOWN", "未知"],
     ["NONE", "无"],
+    ["UNKNOWN", "未知"],
   ];
   const SEVERITY_ORDER = SEVERITY_OPTIONS.map((option) => option[0]);
 
@@ -233,6 +233,9 @@
   let listState = createDefaultListState();
   let autoRefreshTimer = null;
   let autoRefreshFn = null;
+  let currentRoute = null;
+  let listScrollY = 0;
+  let restoreListScroll = false;
 
   function createDefaultListState() {
     return {
@@ -491,10 +494,18 @@
     const box = document.getElementById("sync-status");
     const textEl = document.getElementById("sync-status-text");
     if (!box || !textEl) return;
+
+    const setSyncText = (main, detail) => {
+      clear(textEl);
+      textEl.appendChild(document.createTextNode(main));
+      if (detail) textEl.appendChild(h("span", { class: "sync-detail", text: " · " + detail }));
+      box.setAttribute("aria-label", detail ? main + "，" + detail : main);
+    };
+
     const entries = Array.isArray(list) ? list : [];
     if (!entries.length) {
       box.setAttribute("data-state", "unknown");
-      textEl.textContent = "同步状态未知";
+      setSyncText("同步状态未知", "");
       box.title = "暂无同步状态信息";
       return;
     }
@@ -523,17 +534,16 @@
 
     if (failed.length) {
       box.setAttribute("data-state", "error");
-      let text = "同步异常（" + failed.length + " 个来源）";
-      if (latestText) text += " · 最近成功 " + latestText;
-      textEl.textContent = text;
-      box.title = "异常来源：" + failed.join("、");
+      setSyncText("同步异常（" + failed.length + " 个来源）", latestText ? "最近成功 " + latestText : "");
+      box.title =
+        "异常来源：" + failed.join("、") + (latestText ? " · 最近成功 " + latestText : "");
     } else if (latestText) {
       box.setAttribute("data-state", "ok");
-      textEl.textContent = "最近同步 " + latestText;
-      box.title = "各来源最近同步成功时间（北京时间）";
+      setSyncText("同步正常", "最近同步 " + latestText);
+      box.title = "各来源最近同步成功时间（北京时间）：" + latestText;
     } else {
       box.setAttribute("data-state", "unknown");
-      textEl.textContent = "尚未同步";
+      setSyncText("尚未同步", "");
       box.title = "各来源尚未完成首次同步";
     }
   }
@@ -583,11 +593,34 @@
     }
     const token = routeToken;
     const route = parseRoute();
+    const prev = currentRoute;
+    const changed =
+      !prev ||
+      prev.name !== route.name ||
+      (route.name === "detail" && prev.uid !== route.uid);
+    if (prev && changed && prev.name === "list") {
+      listScrollY = window.scrollY || window.pageYOffset || 0;
+    }
+    if (prev && changed && prev.name === "detail" && route.name === "list") {
+      restoreListScroll = true;
+    }
+    currentRoute = route;
     if (route.name === "detail") {
+      if (changed) window.scrollTo(0, 0);
       renderDetail(route.uid, token);
     } else {
       document.title = "漏洞预警";
       renderList(token);
+    }
+    if (prev && changed) {
+      const app = document.getElementById("app");
+      if (app) {
+        try {
+          app.focus({ preventScroll: true });
+        } catch (_err) {
+          app.focus();
+        }
+      }
     }
   }
 
@@ -612,9 +645,12 @@
   }
 
   function statCell(label, value, title) {
+    const valueEl = h("div", { class: "stat-value" });
+    if (typeof value === "string" || typeof value === "number") valueEl.textContent = String(value);
+    else appendChildren(valueEl, value);
     return h("div", { class: "stat", title: title || null }, [
       h("div", { class: "stat-label", text: label }),
-      h("div", { class: "stat-value", text: value }),
+      valueEl,
     ]);
   }
 
@@ -623,14 +659,17 @@
     const counts = s && s.severity_counts && typeof s.severity_counts === "object" ? s.severity_counts : {};
     const crit = formatCount(s ? (counts.CRITICAL === undefined ? 0 : counts.CRITICAL) : null);
     const high = formatCount(s ? (counts.HIGH === undefined ? 0 : counts.HIGH) : null);
+    const sevSplit = s
+      ? h("span", { class: "stat-split" }, [
+          h("span", { class: "stat-sev sev-critical", text: crit }),
+          h("span", { class: "stat-slash", text: "/" }),
+          h("span", { class: "stat-sev sev-high", text: high }),
+        ])
+      : "—";
     clear(container);
     container.appendChild(statCell("漏洞总数", s ? formatCount(s.total) : "—"));
     container.appendChild(
-      statCell(
-        "严重 / 高危",
-        s ? crit + " / " + high : "—",
-        s ? "严重 " + crit + " · 高危 " + high : null
-      )
+      statCell("严重 / 高危", sevSplit, s ? "严重 " + crit + " · 高危 " + high : null)
     );
     container.appendChild(statCell("KEV 在野利用", s ? formatCount(s.kev_count) : "—"));
     container.appendChild(statCell("今日新增", s ? formatCount(s.today_count) : "—"));
@@ -685,7 +724,7 @@
       h(
         "div",
         {
-          class: "vuln-score",
+          class: "vuln-score " + severityClass(sev),
           title: scoreText === "—" ? "暂无 CVSS 评分" : "CVSS " + scoreText,
         },
         [
@@ -713,9 +752,11 @@
       "aria-label": "搜索漏洞",
       autocomplete: "off",
       spellcheck: "false",
+      enterkeyhint: "search",
       maxlength: "200",
     });
     searchInput.value = listState.q;
+    const searchField = h("div", { class: "search-field" }, [searchInput]);
 
     const resetBtn = h("button", {
       id: "reset-filters",
@@ -725,7 +766,7 @@
     });
 
     const chipButtons = [];
-    const chipsWrap = h("div", { class: "sev-chips", role: "group", "aria-label": "严重等级" });
+    const chipsWrap = h("div", { class: "sev-chips", role: "group", "aria-label": "按严重等级筛选" });
     for (const option of SEVERITY_OPTIONS) {
       const value = option[0];
       const label = option[1];
@@ -805,18 +846,16 @@
 
     const filterRow = h("div", { class: "filter-row" }, [
       chipsWrap,
-      sourceSelect,
-      yearSelect,
-      kevLabel,
-      sortSelect,
+      h("div", { class: "filter-controls" }, [sourceSelect, yearSelect, kevLabel, sortSelect]),
     ]);
     const toolbar = h("section", { class: "toolbar", "aria-label": "搜索与筛选" }, [
-      h("div", { class: "search-row" }, [searchInput, resetBtn]),
+      h("div", { class: "search-row", role: "search" }, [searchField, resetBtn]),
       filterRow,
     ]);
 
     const countEl = h("span", { class: "list-count" });
     const statusEl = h("span", { class: "list-status", "aria-live": "polite" });
+    const liveEl = h("span", { class: "sr-only", "aria-live": "polite", "aria-atomic": "true" });
     const refreshTimeEl = h("span", { class: "refresh-time" });
     const autoToggle = h("button", {
       class: "auto-toggle",
@@ -825,6 +864,7 @@
     });
     const listMeta = h("div", { class: "list-meta" }, [
       countEl,
+      liveEl,
       h("span", { class: "list-meta-side" }, [statusEl, refreshTimeEl, autoToggle]),
     ]);
     const resultsEl = h("div", { id: "results", class: "results" });
@@ -952,14 +992,17 @@
       window.scrollTo(0, Math.max(0, top));
     }
 
-    function renderResultData(data) {
+    function renderResultData(data, silent) {
       const items = Array.isArray(data.items) ? data.items : [];
       const total = numericValue(data.total);
       const currentPage = numericValue(data.page) || listState.page || 1;
       const totalPages = numericValue(data.total_pages);
       countEl.textContent = "共 " + formatCount(total) + " 条";
       statusEl.textContent = "";
+      listMeta.hidden = false;
+      if (!silent) liveEl.textContent = "找到 " + formatCount(total) + " 条漏洞";
       if (!items.length) {
+        restoreListScroll = false;
         if (!hasActiveFilters() && total === 0) {
           showState(resultsEl, "暂无漏洞数据", "首次同步尚未完成，或数据库中还没有记录。");
         } else if (!hasActiveFilters() && listState.page > 1) {
@@ -979,6 +1022,10 @@
       clear(resultsEl);
       resultsEl.appendChild(list);
       renderPagination(currentPage, totalPages);
+      if (restoreListScroll) {
+        restoreListScroll = false;
+        window.scrollTo(0, listScrollY);
+      }
     }
 
     function fetchList(options) {
@@ -992,12 +1039,14 @@
         if (hasRendered) statusEl.textContent = "正在刷新…";
         else {
           statusEl.textContent = "";
+          listMeta.hidden = true;
           showState(resultsEl, "正在加载…", "正在读取漏洞数据。");
         }
       } else if (hasList) {
         statusEl.textContent = "正在更新…";
       } else {
         statusEl.textContent = "";
+        if (!hasRendered) listMeta.hidden = true;
         showState(resultsEl, "正在加载…", "正在读取漏洞数据。");
       }
       resultsEl.setAttribute("aria-busy", "true");
@@ -1012,7 +1061,7 @@
             return;
           }
           lastListSig = sig;
-          renderResultData(data);
+          renderResultData(data, silent);
           markRefreshed();
         })
         .catch((err) => {
@@ -1024,6 +1073,9 @@
           }
           statusEl.textContent = "";
           countEl.textContent = "";
+          liveEl.textContent = "加载失败";
+          listMeta.hidden = true;
+          restoreListScroll = false;
           clear(paginationEl);
           showState(resultsEl, "加载失败", err && err.message ? err.message : "无法获取漏洞列表。", [
             h("button", { class: "btn-ghost", type: "button", text: "重试", onclick: fetchList }),
@@ -1145,6 +1197,20 @@
 
   /* ---------------- 详情页 ---------------- */
 
+  function scrollToTop() {
+    let reduce = false;
+    try {
+      reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    } catch (_err) {
+      reduce = false;
+    }
+    try {
+      window.scrollTo({ top: 0, behavior: reduce ? "auto" : "smooth" });
+    } catch (_err) {
+      window.scrollTo(0, 0);
+    }
+  }
+
   function section(title, content) {
     return h("section", { class: "section" }, [
       h("h2", { class: "section-title", text: title }),
@@ -1181,9 +1247,12 @@
     const titleZh = typeof vuln.title_zh === "string" ? vuln.title_zh.trim() : "";
     const titleEn = typeof vuln.title === "string" ? vuln.title.trim() : "";
     const primary = titleZh || titleEn || canonicalUid || "（无标题）";
-    const children = [ids, h("h1", { class: "detail-title", text: primary })];
+    const children = [
+      ids,
+      h("h1", { class: "detail-title", lang: titleZh ? null : "en", text: primary }),
+    ];
     if (titleZh && titleEn && titleEn !== titleZh) {
-      children.push(h("p", { class: "detail-title-secondary", text: titleEn }));
+      children.push(h("p", { class: "detail-title-secondary", lang: "en", text: titleEn }));
     }
     return h("header", { class: "detail-head" }, children);
   }
@@ -1195,7 +1264,10 @@
     items.push({ label: "漏洞编号", value: h("span", { class: "meta-mono", text: uidText }) });
 
     const scoreText = formatScore(vuln.cvss_score);
-    const scoreNode = h("span", { class: "meta-mono", text: scoreText });
+    const scoreNode = h("span", {
+      class: "meta-mono meta-score " + severityClass(normalizeSeverity(vuln.severity)),
+      text: scoreText,
+    });
     const version = typeof vuln.cvss_version === "string" ? vuln.cvss_version.trim() : "";
     items.push({
       label: "CVSS 评分",
@@ -1205,6 +1277,13 @@
           : scoreNode,
     });
 
+    const publishedValue = [h("span", { class: "meta-time", text: formatTs(vuln) })];
+    if (vuln.published_precision === "date") {
+      publishedValue.push(h("span", { class: "meta-hint", text: "原始来源仅提供日期（显示为 00:00:00）" }));
+    }
+    items.push({ label: "发布时间", value: publishedValue });
+    items.push({ label: "更新时间", value: h("span", { class: "meta-time", text: formatModified(vuln) }) });
+
     const cweList = Array.isArray(vuln.cwe)
       ? vuln.cwe.map((value) => String(value === null || value === undefined ? "" : value).trim()).filter(Boolean)
       : [];
@@ -1213,20 +1292,24 @@
       value: h("span", { class: "meta-mono", text: cweList.length ? cweList.join(", ") : "—" }),
     });
 
-    const publishedValue = [h("span", { class: "meta-time", text: formatTs(vuln) })];
-    if (vuln.published_precision === "date") {
-      publishedValue.push(h("span", { class: "meta-hint", text: "原始来源仅提供日期（显示为 00:00:00）" }));
-    }
-    items.push({ label: "发布时间", value: publishedValue });
-    items.push({ label: "更新时间", value: h("span", { class: "meta-time", text: formatModified(vuln) }) });
-
     const sources = sourceNamesOf(vuln).map(sourceLabel);
     items.push({ label: "来源", value: h("span", { text: sources.length ? sources.join("、") : "—" }) });
-    items.push({ label: "KEV 状态", value: isTruthyFlag(vuln.in_kev) ? "已收录（CISA KEV）" : "未收录" });
+    const inKev = isTruthyFlag(vuln.in_kev);
+    items.push({
+      label: "KEV 状态",
+      value: h("span", {
+        class: inKev ? "meta-kev" : "meta-muted",
+        text: inKev ? "已收录（CISA KEV）" : "未收录",
+      }),
+    });
 
     const vector = typeof vuln.cvss_vector === "string" ? vuln.cvss_vector.trim() : "";
     if (vector) {
-      items.push({ label: "CVSS 向量", value: h("span", { class: "meta-mono", text: vector }), wide: true });
+      items.push({
+        label: "CVSS 向量",
+        value: h("code", { class: "vector-code", title: vector, text: vector }),
+        wide: true,
+      });
     }
     if (aliases.length) {
       const aliasWrap = h(
@@ -1247,10 +1330,13 @@
     if (zh && en && en !== zh) {
       return h("div", {}, [
         h("p", { class: "prose", text: zh }),
-        h("div", { class: "sub-label", text: "原文" }),
-        h("p", { class: "prose prose-en", text: en }),
+        h("div", { class: "prose-original" }, [
+          h("div", { class: "sub-label", text: "原文" }),
+          h("p", { class: "prose prose-en", lang: "en", text: en }),
+        ]),
       ]);
     }
+    if (!zh && en) return h("p", { class: "prose prose-en", lang: "en", text: en });
     return h("p", { class: "prose", text: zh || en });
   }
 
@@ -1310,8 +1396,8 @@
     if (action) {
       items.push({ label: "处置要求", value: h("p", { class: "prose", text: action }), wide: true });
     }
-    return h("section", { class: "section", "aria-label": "CISA KEV 在野利用" }, [
-      h("h2", { class: "section-title" }, [h("span", { text: "CISA KEV 在野利用" }), kevBadge()]),
+    return h("section", { class: "section section-kev", "aria-label": "CISA KEV 在野利用" }, [
+      h("h2", { class: "section-title", text: "CISA KEV 在野利用" }),
       h("div", { class: "kev-panel" }, [metaGrid(items)]),
     ]);
   }
@@ -1425,14 +1511,15 @@
     const article = h("article", { class: "detail-article" });
     article.appendChild(buildDetailHeader(vuln, canonicalUid));
     article.appendChild(buildDetailMeta(vuln, aliases));
+    if (isTruthyFlag(vuln.in_kev)) article.appendChild(buildKevSection(vuln));
     article.appendChild(section("描述", buildDescriptionBlock(vuln)));
     article.appendChild(section("影响范围", buildAffectedBlock(vuln)));
     article.appendChild(section("参考链接", buildReferencesBlock(vuln)));
-    if (isTruthyFlag(vuln.in_kev)) article.appendChild(buildKevSection(vuln));
     article.appendChild(section("来源与同步", buildSourcesBlock(detailSources, vuln, syncList)));
     article.appendChild(
       h("div", { class: "detail-footer" }, [
         h("a", { class: "back-link", href: "#/", text: "← 返回漏洞库" }),
+        h("button", { class: "btn-ghost btn-top", type: "button", text: "↑ 返回顶部", onclick: scrollToTop }),
       ])
     );
     container.appendChild(article);
@@ -1472,6 +1559,14 @@
 
   function init() {
     initTheme();
+    const skipLink = document.querySelector(".skip-link");
+    if (skipLink) {
+      skipLink.addEventListener("click", (event) => {
+        event.preventDefault();
+        const app = document.getElementById("app");
+        if (app) app.focus();
+      });
+    }
     window.addEventListener("hashchange", renderRoute);
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden && typeof autoRefreshFn === "function") autoRefreshFn();

@@ -12,16 +12,59 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import re
 import sqlite3
+import threading
+from contextlib import contextmanager
 from typing import Any
 
 from . import db
 from .timeutil import normalize_ts, now_utc_iso
 
 SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE", "UNKNOWN")
+
+# 进程内单写者锁（可重入）：串行化所有 store_record/store_records 事务，
+# 避免 API 懒加载与后台同步线程并发写入时的 "database is locked"。
+WRITE_LOCK = threading.RLock()
+_SAVEPOINT_IDS = itertools.count(1)
+
+
+@contextmanager
+def _write_transaction(conn: sqlite3.Connection):
+    """独占写事务：顶层调用 BEGIN IMMEDIATE/commit；已在事务内时用 SAVEPOINT。
+
+    这样调用方自行开启的事务不会被意外提交或整段回滚。
+    """
+    if conn.in_transaction:
+        name = f"vulnalert_sp_{next(_SAVEPOINT_IDS)}"
+        conn.execute(f"SAVEPOINT {name}")
+        try:
+            yield
+        except BaseException:
+            try:
+                conn.execute(f"ROLLBACK TO SAVEPOINT {name}")
+                conn.execute(f"RELEASE SAVEPOINT {name}")
+            except Exception:  # pragma: no cover - 回滚失败不再掩盖原始异常
+                pass
+            raise
+        else:
+            conn.execute(f"RELEASE SAVEPOINT {name}")
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        try:
+            conn.rollback()
+        except Exception:  # pragma: no cover - 回滚失败不再掩盖原始异常
+            pass
+        raise
+    else:
+        conn.commit()
+
 
 # 来源权威度：数值越大越权威。NVD 与 MITRE 同属一手源最高档。
 SOURCE_PRIORITY = {
@@ -674,6 +717,9 @@ def merge_records(existing: dict | None, incoming: dict) -> dict:
         kept_owner = owners[0] if owners else None
         if in_empty:
             return ex_value, kept_owner
+        if not in_src:
+            # 无来源归属的来值不覆盖已有非空字段。
+            return ex_value, kept_owner
 
         in_field_rank = _source_rank(in_src)
         ex_field_rank = max((_source_rank(owner) for owner in owners), default=0)
@@ -888,22 +934,9 @@ def store_record(conn: sqlite3.Connection, rec: dict | None) -> str:
     incoming = _prepare_incoming(rec)
     if incoming is None:
         return ""
-
-    started = False
-    if not conn.in_transaction:
-        conn.execute("BEGIN IMMEDIATE")
-        started = True
-    try:
-        canonical = _store_record_tx(conn, incoming)
-        conn.commit()
-        return canonical
-    except Exception:
-        if started or conn.in_transaction:
-            try:
-                conn.rollback()
-            except Exception:  # pragma: no cover - 回滚失败不再掩盖原始异常
-                pass
-        raise
+    with WRITE_LOCK:
+        with _write_transaction(conn):
+            return _store_record_tx(conn, incoming)
 
 
 def store_records(conn: sqlite3.Connection, records: Any) -> list[str]:
@@ -926,24 +959,13 @@ def store_records(conn: sqlite3.Connection, records: Any) -> list[str]:
     if not incoming:
         return []
 
-    started = False
-    if not conn.in_transaction:
-        conn.execute("BEGIN IMMEDIATE")
-        started = True
     uids: list[str] = []
-    try:
-        for item in incoming:
-            canonical = _store_record_tx(conn, item)
-            if canonical and canonical not in uids:
-                uids.append(canonical)
-        conn.commit()
-    except Exception:
-        if started or conn.in_transaction:
-            try:
-                conn.rollback()
-            except Exception:  # pragma: no cover - 回滚失败不再掩盖原始异常
-                pass
-        raise
+    with WRITE_LOCK:
+        with _write_transaction(conn):
+            for item in incoming:
+                canonical = _store_record_tx(conn, item)
+                if canonical and canonical not in uids:
+                    uids.append(canonical)
     return uids
 
 
@@ -1032,11 +1054,22 @@ def _store_record_tx(conn: sqlite3.Connection, incoming: dict) -> str:
 
     # 若额外加载的旧行带有更明确的 CVE，则升级规范 uid。
     if not _is_cve(canonical):
-        for row in existing_rows.values():
+        for row in list(existing_rows.values()):
             row_cve = _normalize_cve(row["cve_id"])
             if row_cve:
                 canonical = row_cve
                 load_row(canonical)
+                for extra in conn.execute(
+                    "SELECT * FROM vulnerabilities WHERE cve_id = ?", (canonical,)
+                ).fetchall():
+                    existing_rows.setdefault(extra["uid"], extra)
+                for extra in conn.execute(
+                    "SELECT v.* FROM vulnerabilities v "
+                    "JOIN vuln_aliases a ON a.alias = v.uid "
+                    "WHERE a.canonical_uid = ?",
+                    (canonical,),
+                ).fetchall():
+                    existing_rows.setdefault(extra["uid"], extra)
                 break
 
     prior_aliases = _dedupe(prior_aliases + collect_aliases())

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import tempfile
@@ -25,6 +26,8 @@ VULN_URL_TEMPLATE = "https://osv.dev/vulnerability/{id}"
 BATCH_SIZE = 500
 AFFECTED_LIMIT = 20
 VERSION_PREVIEW = 10
+# 单个归档条目的解压上限，防止 zip 炸弹/异常条目耗尽内存。
+MAX_ENTRY_BYTES = 64 * 1024 * 1024
 
 _CVE_RE = re.compile(r"^CVE-\d{4}-\d+$", re.IGNORECASE)
 _CVSS_VERSION_RE = re.compile(r"^CVSS:(\d+(?:\.\d+)?)", re.IGNORECASE)
@@ -63,7 +66,7 @@ def _to_score(value: Any) -> float | None:
         number = float(value)
     except (TypeError, ValueError):
         return None
-    if number < 0.0 or number > 10.0:
+    if not math.isfinite(number) or number < 0.0 or number > 10.0:
         return None
     return number
 
@@ -357,7 +360,12 @@ class OsvSource(BaseSource):
                         continue
                     try:
                         with archive.open(info) as fh:
-                            payload = json.load(fh)
+                            raw = fh.read(MAX_ENTRY_BYTES + 1)
+                        if len(raw) > MAX_ENTRY_BYTES:
+                            raise ValueError(
+                                f"entry exceeds {MAX_ENTRY_BYTES} bytes"
+                            )
+                        payload = json.loads(raw.decode("utf-8"))
                         record = parse_osv_record(payload)
                     except (ValueError, KeyError, OSError, RuntimeError, zipfile.BadZipFile) as exc:
                         logger.warning(

@@ -29,7 +29,10 @@ _TAG_RE = re.compile(r"<[^>]+>")
 _CVE_RE = re.compile(r"^CVE-\d{4}-\d+$", re.IGNORECASE)
 _CVE_SEARCH_RE = re.compile(r"CVE-\d{4}-\d+", re.IGNORECASE)
 _CWE_RE = re.compile(r"CWE-\d+", re.IGNORECASE)
-_CN_TIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?$")
+_CN_TIME_RE = re.compile(
+    r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})"
+    r"(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$"
+)
 
 # 中文危害等级 / 前端 hazardLevel 数字编码 → 站点统一严重等级
 _SEVERITY_MAP = {
@@ -109,13 +112,19 @@ def _parse_cnnvd_time(value: Any) -> tuple[str | None, str]:
     text = _text(value)
     if not text:
         return None, "unknown"
-    candidate = text.replace("/", "-")
-    if _CN_TIME_RE.match(candidate):
-        candidate = candidate.replace(" ", "T")
-        if len(candidate) == 16:
-            candidate += ":00"
-        candidate += "+08:00"
-    return normalize_ts(candidate)
+    match = _CN_TIME_RE.match(text)
+    if match:
+        year, month, day, hour, minute, second = match.groups()
+        date_part = f"{int(year):04d}-{int(month):02d}-{int(day):02d}"
+        if hour is None:
+            candidate = date_part
+        else:
+            candidate = (
+                f"{date_part}T{int(hour):02d}:{int(minute):02d}:"
+                f"{int(second or 0):02d}+08:00"
+            )
+        return normalize_ts(candidate)
+    return normalize_ts(text)
 
 
 def _looks_like_challenge(text: str) -> bool:

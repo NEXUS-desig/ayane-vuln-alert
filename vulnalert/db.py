@@ -57,6 +57,13 @@ CREATE TABLE IF NOT EXISTS sync_state (
 );
 
 CREATE INDEX IF NOT EXISTS idx_vulns_published_at ON vulnerabilities(published_at DESC);
+CREATE INDEX IF NOT EXISTS idx_vulns_updated_at ON vulnerabilities(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_vulns_cvss_score ON vulnerabilities(cvss_score DESC);
+-- 复合索引：让列表默认排序 / 按更新时间 / 按分数排序完全走索引，避免全表排序。
+CREATE INDEX IF NOT EXISTS idx_vulns_pub_uid ON vulnerabilities(published_at DESC, uid ASC);
+CREATE INDEX IF NOT EXISTS idx_vulns_updated_uid ON vulnerabilities(updated_at DESC, uid ASC);
+CREATE INDEX IF NOT EXISTS idx_vulns_score_pub_uid
+    ON vulnerabilities(cvss_score DESC, published_at DESC, uid ASC);
 CREATE INDEX IF NOT EXISTS idx_vulns_severity ON vulnerabilities(severity);
 CREATE INDEX IF NOT EXISTS idx_vulns_in_kev ON vulnerabilities(in_kev);
 CREATE INDEX IF NOT EXISTS idx_vulns_cve_id ON vulnerabilities(cve_id);
@@ -117,6 +124,9 @@ def connect(db_path: str | os.PathLike[str]) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 5000")
     conn.execute("PRAGMA journal_mode = WAL")
+    # WAL 下 NORMAL 已足够安全（断电最多丢最后一个未 checkpoint 的事务），
+    # 同时避免每次提交都 fsync，显著提升批量写入吞吐。
+    conn.execute("PRAGMA synchronous = NORMAL")
     # 让 INSERT OR REPLACE 删除旧行时也触发 AFTER DELETE 触发器，避免 FTS 残留。
     conn.execute("PRAGMA recursive_triggers = ON")
     return conn

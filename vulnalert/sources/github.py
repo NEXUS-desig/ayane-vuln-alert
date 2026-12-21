@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import math
 import re
 import time
 import urllib.error
@@ -59,7 +60,7 @@ def _to_score(value: Any) -> float | None:
         number = float(value)
     except (TypeError, ValueError):
         return None
-    if number < 0.0 or number > 10.0:
+    if not math.isfinite(number) or number < 0.0 or number > 10.0:
         return None
     return number
 
