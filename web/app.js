@@ -559,7 +559,7 @@
   }
 
   function fetchSources() {
-    return fetchJson("/api/sources").then((list) => {
+    return fetchJson("api/sources").then((list) => {
       if (!Array.isArray(list)) return [];
       sourcesCache = list;
       updateSyncStatus(list);
@@ -1047,7 +1047,7 @@
       const silent = Boolean(options && options.silent === true);
       const seq = (listSeq += 1);
       const query = buildListQuery(listState);
-      const url = "/api/vulnerabilities" + (query ? "?" + query : "");
+      const url = "api/vulnerabilities" + (query ? "?" + query : "");
       const hasList = Boolean(resultsEl.querySelector(".vuln-list"));
       const hasRendered = lastListSig !== null;
       if (silent) {
@@ -1104,7 +1104,7 @@
     }
 
     function loadStats(silent) {
-      return fetchJson("/api/stats")
+      return fetchJson("api/stats")
         .then((stats) => {
           if (token !== routeToken) return;
           renderStats(statsEl, stats);
@@ -1578,7 +1578,7 @@
     showState(content, "正在加载…", "正在读取漏洞详情。");
 
     const results = await Promise.allSettled([
-      fetchJson("/api/vulnerabilities/" + encodeURIComponent(uid)),
+      fetchJson("api/vulnerabilities/" + encodeURIComponent(uid)),
       fetchSources(),
     ]);
     if (token !== routeToken) return;
